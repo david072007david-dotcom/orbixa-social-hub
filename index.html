@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -373,6 +374,7 @@ padding:15px 8%;
 }
 }
 </style>
+
 </head>
 
 <body>
@@ -483,6 +485,7 @@ oninput="renderSearch()">
 onclick="openCreate('reel')">
 ＋ Reel
 </button>
+
 </div>
 
 <div id="reelFeed"></div>
@@ -622,6 +625,7 @@ Community posts are visible to signed-in members.
 
 <select id="language"
 onchange="saveLanguage()">
+
 <option value="Tamil">Tamil</option>
 <option value="English">English</option>
 <option value="Hindi">Hindi</option>
@@ -1171,6 +1175,56 @@ loading="lazy"
 alt="Post image">`;
 }
 
+let matchRun=0;
+function related(p){
+ const words=t=>[...new Set((t||"").toLowerCase().match(/[\p{L}\p{M}\p{N}]{3,}/gu)||[])].filter(w=>!['the','and','for','reels','reel','viral','trending'].includes(w));
+ const keys=new Set(words(p.caption));
+ return visiblePosts().filter(x=>x.id!==p.id&&x.kind==="reel"&&x.visibility==="community")
+ .map(x=>({x,n:words(x.caption).filter(w=>keys.has(w)).length})).filter(a=>a.n)
+ .sort((a,b)=>b.n-a.n).slice(0,3).map(a=>a.x);
+}
+async function exploreReel(id){
+ const p=visiblePosts().find(x=>String(x.id)===String(id)&&x.kind==="reel"&&x.visibility==="community");
+ if(!p)return;
+ const run=++matchRun;
+ document.querySelectorAll('video').forEach(v=>v.pause());
+ modal("Related videos",'<div id="player"></div><h3>YouTube</h3><p class="muted">Caption matches may differ from the original. Playing loads YouTube.</p><div id="matches" role="status">Checking saved results…</div><h3>On Orbixa</h3><div id="nearby"></div>');
+ const box=$("matches"),player=$("player");
+ function choice(parent,title,action){
+  const b=document.createElement("button");b.className="full";b.style.textAlign="left";
+  b.textContent="▷  "+title;b.onclick=action;parent.append(b);
+ }
+ const list=related(p);
+ if(!list.length)$("nearby").textContent="No similar loaded Reels yet.";
+ for(const x of list)choice($("nearby"),x.caption.slice(0,90),()=>{
+  player.innerHTML=media(x);player.scrollIntoView({block:"nearest"});
+ });
+ for(let i=0;i<5;i++){
+  if(!box.isConnected||run!==matchRun||!$("modal").open)return;
+  const {data,error}=await db.from("orbixa_reel_matches").select("items,state").eq("post_id",String(id)).maybeSingle();
+  if(!box.isConnected||run!==matchRun)return;
+  if(error||!data||data.state==="failed"){box.textContent="No saved YouTube results for this Reel.";return}
+  if(data.state==="pending"){
+   box.textContent="Search in progress. Check again shortly.";
+   await new Promise(resolve=>setTimeout(resolve,1600));continue;
+  }
+  box.textContent=data.items.length?"":"No matches found.";
+  for(const item of data.items){
+   if(!/^[\w-]{11}$/.test(item.video))continue;
+   choice(box,item.title+" · "+item.channel,()=>{
+    const frame=document.createElement("iframe");
+    frame.src="https://www.youtube-nocookie.com/embed/"+item.video;
+    frame.title=item.title;frame.allowFullscreen=true;
+    frame.referrerPolicy="strict-origin-when-cross-origin";
+    frame.style.cssText="width:100%;aspect-ratio:16/9;min-height:200px;border:0;border-radius:14px";
+    player.replaceChildren(frame);frame.scrollIntoView({block:"nearest"});
+   });
+  }
+  return;
+ }
+}
+$("modal").addEventListener("close",()=>{if(!$("modal").open)$("player")?.replaceChildren()});
+
 function postCard(post){
 const name =
 post.orbixa_profiles?.display_name || "Member";
@@ -1216,6 +1270,7 @@ ${escapeHTML(new Date(post.created_at).toLocaleString())}
 </p>
 
 ${media(post)}
+${post.kind==="reel"&&post.visibility==="community"?`<button class="primary full" onclick="exploreReel('${post.id}')">✦ AI · Related videos</button>`:""}
 
 <p class="caption">${escapeHTML(post.caption)}</p>
 
@@ -1377,6 +1432,7 @@ Maximum file size 20 MB.
 <option value="community">Community</option>
 </select>
 
+${kind==="reel"?<label class="muted"><input type="checkbox" style="width:auto" id="searchConsent"> For Community Reels, send caption keywords to YouTube at publish time to find related videos. Avoid personal details. Results last 24 hours.</label>:""}
 <button id="publishButton"
 class="primary full"
 onclick="publish('${kind}')">
@@ -1417,7 +1473,7 @@ button.textContent = "Publishing...";
 
 if(file){
 
-if(file.size>20*1024*1024){
+if(file.size>2010241024){
 throw new Error("Maximum file size is 20 MB.");
 }
 
@@ -1456,7 +1512,8 @@ if(user?.id!==accountId){
 throw new Error("Account changed. Please retry.");
 }
 
-check(
+const prepare=kind==="reel"&&visibility==="community"&&$("searchConsent")?.checked&&caption.length>=3;
+const added=check(
 await db.from("orbixa_posts").insert({
 owner_id:accountId,
 caption,
@@ -1464,10 +1521,14 @@ media_path:path,
 media_type:type,
 kind,
 visibility
-})
+}).select("id").single()
 );
-
 inserted = true;
+if(prepare){
+const fail=()=>{if(user?.id===accountId)toast("Reel saved. Related search unavailable.")};
+db.functions.invoke("reel-search",{body:{id:String(added.id),consent:true}})
+.then(r=>{if(r.error)fail()}).catch(fail);
+}
 publishing = false;
 
 closeModal();
@@ -1508,6 +1569,7 @@ modal(
 media(post)+
 `<p class="caption">
 ${escapeHTML(post.caption)}
+
 </p>
 <p class="muted">
 Expires ${escapeHTML(
@@ -1556,6 +1618,7 @@ button.disabled = false;
 
 async function comments(id){
 modal("Comments",`
+
 <div id="commentList">Loading...</div>
 
 <textarea id="commentText"
@@ -1571,10 +1634,8 @@ Send
 try{
 const rows = check(
 await db.from("orbixa_comments")
-.select(`
-id,author_id,body,created_at,
-orbixa_profiles(username)
-`)
+.select(id,author_id,body,created_at,
+orbixa_profiles(username))
 .eq("post_id",id)
 .order("created_at",{ascending:true})
 .limit(100)
@@ -1587,6 +1648,7 @@ if(!list)return;
 list.innerHTML = rows
 .filter(c=>!hiddenAccounts[c.author_id])
 .map(c=>`
+
 <div class="comment">
 
 <strong>
@@ -1595,11 +1657,11 @@ list.innerHTML = rows
 
 <p class="caption">${escapeHTML(c.body)}</p>
 
-${c.author_id===user.id?`
+${c.author_id===user.id?
 <button class="danger"
 onclick="deleteComment('${c.id}','${id}')">
 Delete
-</button>`:""}
+</button>:""}
 
 </div>`).join("") ||
 `<p class="muted">No comments yet.</p>`;
@@ -1934,6 +1996,215 @@ $("authMessage").textContent = error.message;
 }
 
 </script>
+<script>
+(()=>{
+const card=$("auth").querySelector(".card");
+card.innerHTML=`
+<div class="logo">orbixa</div>
+<p>Connect Your World.</p>
+<form id="phoneForm">
+<label for="mobile">Mobile number with country code</label>
+<input id="mobile" type="tel" autocomplete="tel" required
+placeholder="+91 98765 43210">
+<div id="step2" hidden>
+<label for="pin">6-digit OTP</label>
+<input id="pin" inputmode="numeric" autocomplete="one-time-code"
+maxlength="6" pattern="[0-9]{6}">
+</div>
+<button id="go" class="primary full">Send OTP</button>
+<button type="button" id="change" class="full" hidden>Change number</button>
+<p id="authMessage" role="status"></p>
+</form>
+<p class="muted">Test login only. Use your test code. No SMS will arrive.</p>`;
+let phone="",busy=false;
+const msg=$("authMessage"),mobile=$("mobile"),pin=$("pin");
+function reset(){
+ phone="";mobile.readOnly=false;pin.value="";
+ pin.required=false;$("step2").hidden=$("change").hidden=true;
+ $("go").textContent="Send OTP";msg.textContent="";
+}
+$("change").onclick=()=>{reset();mobile.focus()};
+if(!db)msg.textContent="Connection failed. Reload the page.";
+$("phoneForm").onsubmit=async e=>{
+ e.preventDefault();
+ if(busy||!db)return;
+ busy=true;$("go").disabled=$("change").disabled=mobile.readOnly=true;
+ msg.textContent="Please wait…";
+ try{
+  if(!phone){
+   const n=mobile.value.replace(/[\s()-]/g,"");
+   const p=/^\d{10}$/.test(n)?"+91"+n:"+"+n.replace(/^\+/,"");
+   if(!/^\+[1-9]\d{7,14}$/.test(p))throw Error("Check the country code and number.");
+   check(await db.auth.signInWithOtp({phone:p}));
+   phone=mobile.value=p;
+   $("change").hidden=$("step2").hidden=false;
+   pin.required=true;$("go").textContent="Verify OTP";
+   msg.textContent="Enter your test OTP.";pin.focus();
+  }else{
+   const data=check(await db.auth.verifyOtp({phone,token:pin.value,type:"sms"}));
+   if(!data.session)throw Error("Please retry.");
+   reset();mobile.value="";
+  }
+ }catch(err){msg.textContent=err.message}
+ finally{busy=false;mobile.readOnly=!!phone;$("go").disabled=$("change").disabled=false}
+};
+const start=activate;
+activate=async(s,event)=>{
+ if(s&&s.user.id===user?.id&&profile&&event==="SIGNED_IN")return;
+ if(!s&&event==="SIGNED_OUT"){reset();mobile.value=""}
+ if(s&&s.user.id!==user?.id)showPage("home");
+ return start(s,event);
+};
+const originalMedia=media;
+media=p=>originalMedia(p).replace('preload="metadata"','preload="none"')
+ .replace('loading="lazy"','loading="lazy" decoding="async"');
+const draw=renderAll,goPage=showPage,searchNow=renderSearch;
+let wait;
+$("search").oninput=()=>{
+ clearTimeout(wait);
+ wait=setTimeout(()=>{if($("explore").classList.contains("active"))searchNow()},180);
+};
+renderSearch=()=>{if($("explore").classList.contains("active"))searchNow()};
+showPage=name=>{
+ goPage(name);
+ if(name==="explore")searchNow();
+ else $("searchResults").replaceChildren();
+};
+const watch="IntersectionObserver" in window?
+ new IntersectionObserver(items=>{
+  for(const item of items)if(!item.isIntersecting)item.target.pause();
+ }):null;
+renderAll=()=>{
+ watch?.disconnect();draw();
+ document.querySelectorAll("#reelFeed video").forEach(v=>watch?.observe(v));
+};
+document.addEventListener("visibilitychange",()=>{
+ if(document.hidden)document.querySelectorAll("video").forEach(v=>v.pause());
+});
+document.addEventListener("play",e=>{
+ if(e.target.tagName==="VIDEO")document.querySelectorAll("video").forEach(v=>{
+  if(v!==e.target&&!v.paused)v.pause();
+ });
+},true);
+const makeCard=postCard;
+postCard=p=>makeCard(p).replace('onclick="toggleLike','data-like="'+p.id+'" onclick="toggleLike');
+const pending=new Set();
+toggleLike=async id=>{
+ const p=posts.find(x=>String(x.id)===String(id));
+ if(!p||!user||pending.has(id))return;
+ const uid=user.id,version=sessionVersion;
+ const was=(p.orbixa_likes||[]).some(x=>x.user_id===uid);
+ function paint(on){
+  const item=posts.find(x=>x.id===p.id);
+  if(!item||version!==sessionVersion)return;
+  const a=(item.orbixa_likes||[]).filter(x=>x.user_id!==uid);
+  if(on)a.push({user_id:uid});
+  item.orbixa_likes=a;
+  document.querySelectorAll("[data-like]").forEach(b=>{
+   if(b.dataset.like!==String(id))return;
+   b.classList.toggle("liked",on);
+   b.textContent=(on?"♥ ":"♡ ")+a.length;
+  });
+ }
+ pending.add(id);paint(!was);
+ try{
+  const q=db.from("orbixa_likes");
+  check(await(was?q.delete().eq("post_id",id).eq("user_id",uid):
+   q.insert({post_id:id,user_id:uid})));
+  paint(!was);
+ }catch(err){paint(was);toast(err.message)}
+ finally{pending.delete(id)}
+};
+})();
+</script>
 
+<script>
+(()=>{
+const tasks={chat:"Answer my question",caption:"Write one short caption",tags:"Give 5 hashtags",translate:"Translate faithfully"};
+let history=[];
+const tools=chat=>`
+<div style="border:1px solid #544582;border-radius:16px;padding:12px;margin:12px 0">
+<b style="color:#cfbaff">✦ AI tools</b>
+<select id="nxLang" aria-label="Language">
+<option>Tanglish</option><option>Tamil</option><option>English</option><option>Hindi</option>
+</select>
+${chat?'<div id="nxLog" style="max-height:32vh;overflow:auto"></div><textarea id="nxText" maxlength="2000" placeholder="Ask AI…"></textarea>':'<select id="nxMode" aria-label="Task"><option value="caption">Caption</option><option value="tags">Hashtags</option><option value="translate">Translate</option></select>'}
+
+<p class="muted">Copy a prompt for ChatGPT or send text to OpenAI via the private pilot. No photos sent. Avoid personal details.</p>
+<div class="row"><button id="nxCopy">Copy prompt</button><button class="primary" id="nxAsk">Ask AI</button></div>
+<p id="nxStatus" role="status" class="muted"></p>
+<p id="nxResult" class="caption"></p>
+<button id="nxUse" hidden>Use suggestion</button>
+</div>`;
+function bind(chat){
+ const input=$(chat?"nxText":"caption"),status=$("nxStatus"),result=$("nxResult"),use=$("nxUse"),ask=$("nxAsk");
+ const log=$("nxLog");
+ function render(){
+  if(!chat)return;
+  log.innerHTML=history.map(m=>'<p class="caption"><b>'+(m.role==="user"?"You":"AI")+'</b><br>'+escapeHTML(m.content)+'</p>').join("");
+  log.scrollTop=log.scrollHeight;
+ }
+ render();
+ const run=async copy=>{
+  const mode=chat?"chat":$("nxMode").value,lang=$("nxLang").value,text=input.value.trim();
+  if(!text){status.textContent="Type a question or describe your post first.";return}
+  use.hidden=true;result.textContent="";
+  if(copy){
+   const prompt=tasks[mode]+" in "+lang+". Return only the answer.\n"+text;
+   try{await navigator.clipboard.writeText(prompt);status.textContent="Copied. Paste into ChatGPT."}
+   catch{result.textContent=prompt;status.textContent="Select and copy the prompt below."}
+   return;
+  }
+  if(!user||String(user.phone||"").replace(/^\+/,"")==="12025550147"){
+   status.textContent="Test login • Use Copy prompt. Live AI requires a verified pilot account.";return;
+  }
+  ask.disabled=$("nxCopy").disabled=true;
+  status.textContent="Thinking…";
+  const uid=user.id;
+  try{
+   const {data,error}=await db.functions.invoke("nexora",{body:{mode,lang,text,history:chat?history.slice(-6):[]}});
+   if(error){
+    const detail=await error.context?.json?.().catch(()=>null);
+    throw Error(detail?.error||"Live AI needs setup. Try Copy prompt.");
+   }
+   if(!status.isConnected||user?.id!==uid)return;
+   if(!data?.text)throw Error("No reply. Try again.");
+   status.textContent="";
+   if(chat){
+    history=[...history,{role:"user",content:text},{role:"assistant",content:data.text}].slice(-12);
+    render();if(input.value.trim()===text)input.value="";
+   }else{
+    result.textContent=data.text;use.hidden=false;
+    use.onclick=()=>{
+     if(input.value.trim()!==text){status.textContent="Draft changed. Ask again.";return}
+     const updated=mode==="tags"?text+"\n"+data.text:data.text;
+     if(updated.length>2000){status.textContent="Over 2000 characters.";return}
+     input.value=updated;use.hidden=true;
+    };
+   }
+  }catch(e){status.textContent=e.message}
+  finally{ask.disabled=false;if(status.isConnected)$("nxCopy").disabled=false}
+ };
+ $("nxCopy").onclick=()=>run(true);ask.onclick=()=>run(false);
+}
+const button=document.createElement("button");
+button.textContent="✦ AI";button.className="primary";
+button.onclick=()=>{
+ modal("AI Chat",tools(true)+'<button id="nxClear">Clear chat</button>');
+ bind(true);$("nxClear").onclick=()=>{history=[];button.click()};
+};
+$("home").querySelector(".between").insertBefore(button,$("home").querySelector("button"));
+const create=openCreate;
+openCreate=kind=>{
+ create(kind);
+ if($("caption")){$("caption").insertAdjacentHTML("afterend",tools(false));bind(false)}
+};
+const previous=activate;
+activate=(s,event)=>{
+ if(!s||s.user.id!==user?.id){history=[];$("modal").close();$("modalContent").replaceChildren()}
+ return previous(s,event);
+};
+})();
+</script>
 </body>
 </html>
